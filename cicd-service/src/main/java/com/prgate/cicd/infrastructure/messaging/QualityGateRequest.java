@@ -5,7 +5,13 @@ import java.util.*;
 
 public record QualityGateRequest(int schemaVersion, String eventType, UUID eventId, UUID configurationId,
         UUID projectId, long repositoryId, String organization, String gitRef,
-        long policyVersion, Instant occurredAt, List<Condition> conditions) {
+        long policyVersion, Instant occurredAt, List<Condition> conditions, UUID coursePolicyId) {
+    public QualityGateRequest(int schemaVersion, String eventType, UUID eventId, UUID configurationId,
+            UUID projectId, long repositoryId, String organization, String gitRef,
+            long policyVersion, Instant occurredAt, List<Condition> conditions) {
+        this(schemaVersion, eventType, eventId, configurationId, projectId, repositoryId, organization, gitRef,
+                policyVersion, occurredAt, conditions, null);
+    }
     public QualityGateRequest {
         if (schemaVersion!=1 || !"metrics.quality-gate.requested.v1".equals(eventType)
                 || repositoryId<=0 || policyVersion<=0 || organization==null || organization.isBlank()

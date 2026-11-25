@@ -42,6 +42,7 @@ public class RubricEvaluationService {
         requireCourseTeacher(actor, course);
         store.lockCourseRubrics(course);
         if (!store.archiveCourseRubric(course, rubricId)) throw new NoSuchElementException();
+        store.retireCoursePolicy(course, rubricId);
     }
 
     public static final class CourseRubricConflict extends RuntimeException { }
@@ -69,9 +70,12 @@ public class RubricEvaluationService {
         return rubric;
     }
 
+    @Transactional
     public StoredConfiguration approve(UUID actor, UUID project, UUID rubricId, int version, long repositoryId,
             String gitRef, UUID planId, List<StoredConfiguration.CheckDefinition> checks) {
         var allowed = require(actor, project, true);
+        if (allowed.courseId() != null)
+            throw new IllegalArgumentException("Approve the Quality Gate from the course rubric");
         if (allowed.organization() == null || allowed.organization().isBlank())
             throw new IllegalArgumentException("Project requires its GitHub organization");
         if (repositoryId <= 0 || gitRef == null || !gitRef.matches("refs/heads/[^\\s]+"))
@@ -79,6 +83,32 @@ public class RubricEvaluationService {
         var rubric = (allowed.courseId() == null ? Optional.<PublishedRubric>empty()
                 : store.rubric(allowed.courseId(), rubricId, version))
                 .or(() -> store.rubric(project, rubricId, version)).orElseThrow(NoSuchElementException::new);
+        var result = validatedConfiguration(project, repositoryId, allowed.organization(), gitRef, rubric, planId, checks, actor);
+        store.activateConfiguration(result);
+        return result;
+    }
+
+    public Optional<StoredConfiguration> courseGate(UUID actor, UUID course) {
+        if (!access.checkCourse(course, actor).mayRead()) throw new EvaluationAccessDenied();
+        return store.coursePolicy(course);
+    }
+
+    @Transactional
+    public StoredConfiguration approveCourseGate(UUID actor, UUID course, UUID rubricId, int version,
+            List<StoredConfiguration.CheckDefinition> checks) {
+        requireCourseTeacher(actor, course);
+        store.lockCourseRubrics(course);
+        if (store.latestRubricVersion(course, rubricId) != version) throw new CourseRubricConflict();
+        var rubric = store.rubric(course, rubricId, version).orElseThrow(NoSuchElementException::new);
+        var policy = validatedConfiguration(course, 0, null, null, rubric, null, checks, actor);
+        if (QualityGateRequest.conditions(policy).isEmpty())
+            throw new IllegalArgumentException("At least one metric is required for the course Quality Gate");
+        store.saveCoursePolicy(policy);
+        return policy;
+    }
+
+    private StoredConfiguration validatedConfiguration(UUID project, long repositoryId, String organization,
+            String gitRef, PublishedRubric rubric, UUID planId, List<StoredConfiguration.CheckDefinition> checks, UUID actor) {
         for (var check : checks) {
             check.toDomain();
             if (check.type().equals("METRIC")) {
@@ -88,12 +118,23 @@ public class RubricEvaluationService {
                     throw new IllegalArgumentException("Unsupported metric or threshold");
             } else if (check.type().equals("RULE")) sonar.validateRule(check.key());
         }
-        var result = new StoredConfiguration(UUID.randomUUID(), project, repositoryId, allowed.organization(),
+        var result = new StoredConfiguration(UUID.randomUUID(), project, repositoryId, organization,
                 gitRef, rubric, planId==null?UUID.randomUUID():planId, checks, actor, Instant.now(), "sonar-global-v1");
         result.basis(); // All published criteria and exact automatic check IDs must be covered.
         QualityGateRequest.conditions(result);
-        store.activateConfiguration(result);
         return result;
+    }
+
+    public void synchronizeCourseGate(StoredConfiguration policy) {
+        for (var project : access.courseProjects(policy.projectId(), policy.approvedBy())) {
+            if (project.organization() == null || project.organization().isBlank()) continue;
+            for (var repository : store.repositories(project.organization())) {
+                var inherited = new StoredConfiguration(UUID.randomUUID(), project.id(), repository.id(),
+                        project.organization(), repository.gitRef(), policy.rubric(), policy.planId(), policy.checks(),
+                        policy.approvedBy(), policy.approvedAt(), policy.catalogVersion());
+                store.inheritCoursePolicy(policy.projectId(), policy.id(), inherited);
+            }
+        }
     }
 
     public EvaluationStore.StoredEvaluation evaluate(UUID actor, UUID project, UUID configurationId, UUID eventId) {

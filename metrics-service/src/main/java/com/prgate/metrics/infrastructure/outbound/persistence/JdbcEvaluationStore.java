@@ -77,21 +77,54 @@ public class JdbcEvaluationStore implements EvaluationStore {
     }
     @Transactional
     public void activateConfiguration(StoredConfiguration configuration) {
+        activateConfiguration(configuration, null);
+    }
+    public List<StoredConfiguration> coursePolicies() {
+        return jdbc.query("SELECT payload FROM metrics.course_quality_gates ORDER BY course_id",
+                (row,i)->read(row.getString(1),StoredConfiguration.class));
+    }
+    public Optional<StoredConfiguration> coursePolicy(UUID courseId) {
+        return jdbc.query("SELECT payload FROM metrics.course_quality_gates WHERE course_id=?",
+                (row,i)->read(row.getString(1),StoredConfiguration.class),courseId).stream().findFirst();
+    }
+    public void saveCoursePolicy(StoredConfiguration policy) {
+        var previous = coursePolicy(policy.projectId());
+        previous.ifPresent(value -> retireCoursePolicy(value.projectId(), value.rubric().id().value()));
+        jdbc.update("INSERT INTO metrics.course_quality_gates VALUES (?, ?, CAST(? AS jsonb))",
+                policy.id(), policy.projectId(), write(policy));
+    }
+    public void retireCoursePolicy(UUID courseId, UUID rubricId) {
+        coursePolicy(courseId).filter(value -> value.rubric().id().value().equals(rubricId)).ifPresent(value -> {
+            jdbc.update("UPDATE metrics.evaluation_configurations SET active=false WHERE course_policy_id=?", value.id());
+            jdbc.update("DELETE FROM metrics.course_quality_gates WHERE policy_id=?", value.id());
+        });
+    }
+    @Transactional
+    public void inheritCoursePolicy(UUID courseId, UUID policyId, StoredConfiguration configuration) {
+        lockCourseRubrics(courseId);
+        if (coursePolicy(courseId).filter(value -> value.id().equals(policyId)).isEmpty()) return;
+        var existing = jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM metrics.evaluation_configurations
+                  WHERE project_id=? AND repository_id=? AND git_ref=? AND course_policy_id=? AND active)
+                """, Boolean.class, configuration.projectId(), configuration.repositoryId(), configuration.gitRef(), policyId);
+        if (!Boolean.TRUE.equals(existing)) activateConfiguration(configuration, policyId);
+    }
+    private void activateConfiguration(StoredConfiguration configuration, UUID policyId) {
         jdbc.update("""
                 UPDATE metrics.evaluation_configurations SET active=false
                 WHERE project_id=? AND repository_id=? AND git_ref=? AND active
                 """, configuration.projectId(), configuration.repositoryId(), configuration.gitRef());
         jdbc.update("""
                 INSERT INTO metrics.evaluation_configurations(configuration_id, project_id, repository_id,
-                    organization, git_ref, payload, approved_at)
-                VALUES (?, ?, ?, ?, ?, CAST(? AS jsonb), ?)
+                    organization, git_ref, payload, approved_at, course_policy_id)
+                VALUES (?, ?, ?, ?, ?, CAST(? AS jsonb), ?, ?)
                 """, configuration.id(), configuration.projectId(), configuration.repositoryId(), configuration.organization(),
-                configuration.gitRef(), write(configuration), java.sql.Timestamp.from(configuration.approvedAt()));
-        enqueueGate(configuration);
+                configuration.gitRef(), write(configuration), java.sql.Timestamp.from(configuration.approvedAt()), policyId);
+        enqueueGate(configuration, policyId);
     }
-    private void enqueueGate(StoredConfiguration configuration) {
+    private void enqueueGate(StoredConfiguration configuration, UUID policyId) {
         long version = jdbc.queryForObject("SELECT nextval('metrics.quality_gate_policy_versions')", Long.class);
-        var request = QualityGateRequest.from(configuration, UUID.randomUUID(), version);
+        var request = QualityGateRequest.from(configuration, UUID.randomUUID(), version, policyId);
         jdbc.update("""
                 INSERT INTO metrics.quality_gate_outbox(event_id, configuration_id, policy_version, payload)
                 VALUES (?, ?, ?, ?)
@@ -102,7 +135,8 @@ public class JdbcEvaluationStore implements EvaluationStore {
         var rows=jdbc.query("SELECT payload FROM metrics.evaluation_configurations WHERE configuration_id=? AND active FOR UPDATE",
                 (row,i)->read(row.getString(1),StoredConfiguration.class),configurationId);
         if (rows.isEmpty()) throw new IllegalArgumentException("Only an active configuration may be retried");
-        enqueueGate(rows.getFirst());
+        var policyId = jdbc.queryForObject("SELECT course_policy_id FROM metrics.evaluation_configurations WHERE configuration_id=?", UUID.class, configurationId);
+        enqueueGate(rows.getFirst(), policyId);
     }
     public Optional<StoredConfiguration> configuration(UUID id) {
         return jdbc.query("SELECT payload FROM metrics.evaluation_configurations WHERE configuration_id=?",

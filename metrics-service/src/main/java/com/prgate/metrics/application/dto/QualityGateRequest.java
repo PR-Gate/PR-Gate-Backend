@@ -7,11 +7,11 @@ import java.util.*;
 /** Pass thresholds are translated to Sonar's failure operators without rounding. */
 public record QualityGateRequest(int schemaVersion, String eventType, UUID eventId, UUID configurationId,
         UUID projectId, long repositoryId, String organization, String gitRef,
-        long policyVersion, Instant occurredAt, List<Condition> conditions) {
-    public static QualityGateRequest from(StoredConfiguration configuration, UUID id, long version) {
+        long policyVersion, Instant occurredAt, List<Condition> conditions, UUID coursePolicyId) {
+    public static QualityGateRequest from(StoredConfiguration configuration, UUID id, long version, UUID coursePolicyId) {
         return new QualityGateRequest(1, "metrics.quality-gate.requested.v1", id, configuration.id(),
                 configuration.projectId(), configuration.repositoryId(), configuration.organization(),
-                configuration.gitRef(), version, Instant.now(), conditions(configuration));
+                configuration.gitRef(), version, Instant.now(), conditions(configuration), coursePolicyId);
     }
     public static List<Condition> conditions(StoredConfiguration configuration) {
         Map<String, Condition> result = new TreeMap<>();

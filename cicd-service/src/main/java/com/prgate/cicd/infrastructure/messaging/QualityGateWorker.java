@@ -70,7 +70,10 @@ public class QualityGateWorker {
                     Long latest=jdbc.queryForObject("SELECT MAX(policy_version) FROM cicd.quality_gate_requests WHERE repository_id=?",Long.class,request.repositoryId());
                     if (latest!=null && latest>request.policyVersion()) { complete(request,"SUPERSEDED","",""); return; }
                     String key=target(request);
-                    String gate=sonar.configureQualityGate(request.configurationId(),key,request.conditions());
+                    UUID gateId = request.coursePolicyId() == null ? request.configurationId() : request.coursePolicyId();
+                    if (!Boolean.TRUE.equals(jdbc.queryForObject(
+                            "SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0))", Boolean.class, "course-gate:" + gateId))) return;
+                    String gate=sonar.configureQualityGate(gateId,key,request.conditions());
                     complete(request,"APPLIED",gate,key);
                 });
             } catch (Exception exception) {

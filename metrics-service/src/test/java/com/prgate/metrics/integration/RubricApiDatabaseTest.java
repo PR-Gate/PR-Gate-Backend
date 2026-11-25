@@ -37,6 +37,54 @@ class RubricApiDatabaseTest {
     @MockBean QualityGateMessaging messaging;
     @MockBean AiGradeEstimatorHttpAdapter estimator;
 
+    @Test void inheritsOneCourseGateAcrossProjectsIncludingRepositoriesDiscoveredLater() throws Exception {
+        UUID course = UUID.randomUUID(), teacher = UUID.randomUUID(), student = UUID.randomUUID();
+        UUID first = UUID.randomUUID(), second = UUID.randomUUID();
+        String orgOne = "org-" + first, orgTwo = "org-" + second;
+        long repoOne = java.util.concurrent.ThreadLocalRandom.current().nextLong(1000, Long.MAX_VALUE - 1);
+        long repoTwo = repoOne + 1;
+        String path = "/internal/v1/courses/" + course + "/rubrics";
+        when(access.checkCourse(course, teacher)).thenReturn(new ProjectAccessPort.Access(true, true, null));
+        when(access.checkCourse(course, student)).thenReturn(new ProjectAccessPort.Access(true, false, null));
+        when(access.courseProjects(course, teacher)).thenReturn(List.of(
+                new ProjectAccessPort.CourseProject(first, orgOne), new ProjectAccessPort.CourseProject(second, orgTwo)));
+        UUID criterion = UUID.randomUUID();
+        var rubric = request(teacher, path, HttpMethod.POST, """
+                {"title":"Course code quality","criteria":[{"id":"%s","description":"Reliability","objective":"Detect defects","maxPoints":20}]}
+                """.formatted(criterion));
+        assertEquals(HttpStatus.CREATED, rubric.getStatusCode());
+        String body = """
+                {"rubricId":"%s","rubricVersion":1,"checks":[{"criterionId":"%s","type":"METRIC",
+                "key":"bugs","operator":"LTE","threshold":0}]}
+                """.formatted(rubric.getBody().path("id").asText(), criterion);
+        assertEquals(HttpStatus.FORBIDDEN, request(student, path + "/quality-gate", HttpMethod.POST, body).getStatusCode());
+        var approved = request(teacher, path + "/quality-gate", HttpMethod.POST, body);
+        assertEquals(HttpStatus.CREATED, approved.getStatusCode(), approved.toString());
+        UUID policyId = UUID.fromString(approved.getBody().path("id").asText());
+        var policy = evaluationStore.coursePolicy(course).orElseThrow();
+        receiver.receive(analysis(repoOne, orgOne));
+        evaluationService.synchronizeCourseGate(policy);
+        assertEquals(1, evaluationStore.configurations(first, repoOne).size());
+        assertTrue(evaluationStore.configurations(second, repoTwo).isEmpty());
+        receiver.receive(analysis(repoTwo, orgTwo));
+        evaluationService.synchronizeCourseGate(policy);
+        evaluationService.synchronizeCourseGate(policy);
+        assertEquals(evaluationStore.configurations(first, repoOne).getFirst().checks(),
+                evaluationStore.configurations(second, repoTwo).getFirst().checks());
+        assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM metrics.quality_gate_outbox WHERE CAST(payload AS jsonb)->>'coursePolicyId'=?",
+                Integer.class, policyId.toString()));
+    }
+
+    @Autowired EvaluationStore evaluationStore;
+    @Autowired com.prgate.metrics.application.service.RubricEvaluationService evaluationService;
+
+    private AnalysisCompletedEvent analysis(long repo, String organization) {
+        var now = Instant.now();
+        return new AnalysisCompletedEvent(1, AnalysisCompletedEvent.TYPE, UUID.randomUUID(), now, repo,
+                organization + "/backend", "refs/heads/main", "a".repeat(40), 456, 1,
+                organization + "-backend", "task", "analysis", now, "OK", Map.of());
+    }
+
     @Test void persistsTwentyPointRubricDeduplicatesEvaluationsAndEnforcesProjectPermissions() throws Exception {
         UUID actor=UUID.randomUUID(), student=UUID.randomUUID(), outsider=UUID.randomUUID(), project=UUID.randomUUID();
         long repository=java.util.concurrent.ThreadLocalRandom.current().nextLong(1000,Long.MAX_VALUE);

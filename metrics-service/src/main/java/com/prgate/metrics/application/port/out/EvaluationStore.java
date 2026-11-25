@@ -16,6 +16,11 @@ public interface EvaluationStore {
     List<AnalysisCompletedEvent> analyses(String organization,long repositoryId,String gitRef,int page,int size);
     int latestRubricVersion(UUID projectId, UUID rubricId);
     void activateConfiguration(StoredConfiguration configuration);
+    List<StoredConfiguration> coursePolicies();
+    Optional<StoredConfiguration> coursePolicy(UUID courseId);
+    void saveCoursePolicy(StoredConfiguration policy);
+    void retireCoursePolicy(UUID courseId, UUID rubricId);
+    void inheritCoursePolicy(UUID courseId, UUID policyId, StoredConfiguration configuration);
     Optional<StoredConfiguration> configuration(UUID id);
     Map<String, Object> gateStatus(UUID configurationId);
     void retryGate(UUID configurationId);

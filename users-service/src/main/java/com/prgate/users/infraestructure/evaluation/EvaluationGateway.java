@@ -38,6 +38,7 @@ public class EvaluationGateway {
                 || route.matches(PROJECT+"configurations/"+UUID_PATH+"/quality-gate/retry")
                 || route.matches(PROJECT+"evaluations/"+UUID_PATH+"/(manual-reviews|grade-estimate|analysis/retry)"));
         boolean courseRubric = route.matches("courses/" + UUID_PATH + "/rubrics")
+                || route.matches("courses/" + UUID_PATH + "/rubrics/quality-gate")
                 || method.equals("POST") && route.matches("courses/" + UUID_PATH + "/rubrics/" + UUID_PATH + "/archive")
                 || method.equals("POST") && route.matches("courses/" + UUID_PATH + "/rubrics/document-analysis")
                 || method.equals("POST") && route.matches("courses/" + UUID_PATH + "/rubrics/" + UUID_PATH

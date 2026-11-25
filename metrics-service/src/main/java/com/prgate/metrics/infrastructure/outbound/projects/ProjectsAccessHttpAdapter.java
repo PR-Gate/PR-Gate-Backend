@@ -31,6 +31,33 @@ public class ProjectsAccessHttpAdapter implements ProjectAccessPort {
     public Access checkCourse(UUID courseId, UUID actorId) {
         return lookup("catalog/courses/" + courseId + "/access", actorId);
     }
+    public java.util.List<CourseProject> courseProjects(UUID courseId, UUID actorId) {
+        var projects = new java.util.ArrayList<CourseProject>();
+        for (int page = 0; ; page++) {
+            try {
+                var request = HttpRequest.newBuilder(URI.create(baseUrl + "/internal/v1/projects/catalog/courses/"
+                        + courseId + "/projects?userId=" + actorId + "&size=100&page=" + page))
+                        .timeout(Duration.ofSeconds(8)).header("Authorization", "Bearer " + token).GET().build();
+                var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() != 200) throw new IllegalStateException("Course projects unavailable");
+                var value = json.readTree(response.body());
+                if (!value.path("items").isArray() || !value.path("hasNext").isBoolean())
+                    throw new IllegalStateException("Invalid course projects response");
+                for (var project : value.path("items")) {
+                    if (!courseId.equals(UUID.fromString(project.path("courseId").asText())))
+                        throw new IllegalStateException("Unexpected project course");
+                    projects.add(new CourseProject(UUID.fromString(project.path("id").asText()),
+                            project.path("organizationLogin").asText(null)));
+                }
+                if (!value.path("hasNext").asBoolean()) return java.util.List.copyOf(projects);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Course projects check interrupted", exception);
+            } catch (java.io.IOException exception) {
+                throw new IllegalStateException("Course projects unavailable", exception);
+            }
+        }
+    }
     private Access lookup(String path, UUID actorId) {
         if (token.isBlank()) throw new IllegalStateException("Projects service credentials are not configured");
         try {

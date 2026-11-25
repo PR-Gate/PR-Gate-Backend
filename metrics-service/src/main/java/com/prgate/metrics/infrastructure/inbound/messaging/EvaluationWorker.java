@@ -12,6 +12,7 @@ import java.util.UUID;
 @Configuration
 @EnableScheduling
 public class EvaluationWorker {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(EvaluationWorker.class);
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final SonarEvidencePort sonar;
@@ -23,6 +24,13 @@ public class EvaluationWorker {
     }
     @Scheduled(fixedDelayString = "${app.evaluation.delay-ms:10000}")
     public void collectAndEvaluate() {
+        for (var policy : evaluations.coursePolicies()) {
+            try {
+                service.synchronizeCourseGate(policy);
+            } catch (RuntimeException exception) {
+                LOG.warn("Course Quality Gate synchronization will retry for {}", policy.projectId(), exception);
+            }
+        }
         var entries = jdbc.query("""
                 SELECT a.event_id, s.payload FROM metrics.analysis_evidence a
                 JOIN metrics.analysis_snapshots s ON s.event_id=a.event_id

@@ -39,6 +39,25 @@ public class CourseRubricController {
     public record DocumentRequest(
             @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=100000) String text) { }
 
+    @GetMapping("/quality-gate")
+    public List<ConfigurationResource> qualityGate(@RequestAttribute("verifiedActorId") UUID actor,
+            @PathVariable UUID courseId) {
+        return service.courseGate(actor, courseId).stream().map(ConfigurationResource::from).toList();
+    }
+
+    @PostMapping("/quality-gate")
+    @ResponseStatus(HttpStatus.CREATED)
+    public ConfigurationResource approveGate(@RequestAttribute("verifiedActorId") UUID actor,
+            @PathVariable UUID courseId, @Valid @RequestBody CourseGateRequest request) {
+        return ConfigurationResource.from(service.approveCourseGate(actor, courseId, request.rubricId(),
+                request.rubricVersion(), request.checks().stream().map(CheckRequest::definition).toList()));
+    }
+
+    public record CourseGateRequest(@jakarta.validation.constraints.NotNull UUID rubricId,
+            @jakarta.validation.constraints.Min(1) int rubricVersion,
+            @jakarta.validation.constraints.NotEmpty @jakarta.validation.constraints.Size(max=100)
+            List<@Valid CheckRequest> checks) { }
+
     @GetMapping
     public List<RubricResource> list(@RequestAttribute("verifiedActorId") UUID actor,
             @PathVariable UUID courseId, @RequestParam(defaultValue="0") int page) {
